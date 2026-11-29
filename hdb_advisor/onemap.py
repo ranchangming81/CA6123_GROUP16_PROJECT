@@ -13,7 +13,7 @@ import requests
 
 from .market import address_key, connect_readonly, singapore_today
 from .market import CACHE_SCHEMA
-from .state import Address, Destination, RouteResult
+from .state import Address, Destination, DestinationCandidate, RouteResult
 
 BASE = "https://www.onemap.gov.sg"
 SEARCH_URL = f"{BASE}/apidocs/search"
@@ -200,11 +200,23 @@ def set_anchor(db: Path, lat: float, lon: float, *, anchor_id: str, label: str, 
                          (destination_key(alias), anchor_id, address))
 
 
-def resolve_destination(db: Path, text: str, client: OneMap | None) -> Destination:
-    """Turn the buyer's destination into coordinates: cache first, then OneMap's top search match.
+def _distinct_destination_rows(results):
+    """[DEST-2] Keep the first row for each normalized address and coordinate pair."""
+    seen = set()
+    for row in results:
+        try:
+            lat, lon = point(row)
+        except (ValueError, TypeError, KeyError):
+            continue
+        address = " ".join(str(row.get("ADDRESS") or "").casefold().split())
+        key = (address, lat, lon)
+        if key not in seen:
+            seen.add(key)
+            yield row, lat, lon
 
-    The match is shown to the buyer at the plan gate, so a wrong guess is visible and editable.
-    """
+
+def resolve_destination(db: Path, text: str, client: OneMap | None) -> Destination:
+    """Reuse a cached match or inspect page one. Only cache a unique destination."""
     key = destination_key(text)
     result = Destination(query=text, status="offline_unknown" if client is None else "not_found")
     if not key:
@@ -219,16 +231,24 @@ def resolve_destination(db: Path, text: str, client: OneMap | None) -> Destinati
                                address=row["address"])
         if client is None:
             return result
-        top = next(iter(client.search(text, max_pages=1)), None)
-        if top is None:
+        places = list(_distinct_destination_rows(client.search(text, max_pages=1)))
+        if not places:
             return result
-        lat, lon = point(top)
-        postal = str(top.get("POSTAL") or "")
-        suffix = postal if postal.isdigit() else hashlib.sha1(top.get("SEARCHVAL", key).encode()).hexdigest()[:10].upper()
+        if len(places) > 1:
+            # [DEST-3] Offer alternatives and return before writing a match to the cache.
+            candidates = [DestinationCandidate(label=place_label(row.get("SEARCHVAL") or text),
+                                               address=row.get("ADDRESS"), lat=lat, lon=lon,
+                                               postal=str(row.get("POSTAL") or "") or None)
+                          for row, lat, lon in places]
+            return Destination(query=text, status="ambiguous", candidates=candidates)
+
+        place, lat, lon = places[0]
+        postal = str(place.get("POSTAL") or "")
+        suffix = postal if postal.isdigit() else hashlib.sha1((place.get("SEARCHVAL") or key).encode()).hexdigest()[:10].upper()
         anchor_id = f"DEST_{suffix}"
-        label = place_label(top.get("SEARCHVAL", text))
-        set_anchor(db, lat, lon, anchor_id=anchor_id, label=label, address=top.get("ADDRESS"), aliases=(text,))
-        return Destination(query=text, status="matched", anchor_id=anchor_id, label=label, address=top.get("ADDRESS"))
+        label = place_label(place.get("SEARCHVAL") or text)
+        set_anchor(db, lat, lon, anchor_id=anchor_id, label=label, address=place.get("ADDRESS"), aliases=(text,))
+        return Destination(query=text, status="matched", anchor_id=anchor_id, label=label, address=place.get("ADDRESS"))
     except (OneMapError, sqlite3.Error, ValueError, TypeError, KeyError):
         return result
 

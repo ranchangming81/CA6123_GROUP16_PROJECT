@@ -113,12 +113,23 @@ class Address(Contract):
     matched_address: str | None = None
 
 
+# [DEST-1] A candidate is one possible place, not a selected route endpoint.
+class DestinationCandidate(Contract):
+    label: str
+    address: str | None = None
+    lat: float
+    lon: float
+    postal: str | None = None
+
+
 class Destination(Contract):
     query: str
-    status: Literal["matched", "cached", "not_found", "offline_unknown"]
+    # [DEST-1] ambiguous is a fifth search outcome; candidates holds the places to choose from.
+    status: Literal["matched", "cached", "not_found", "offline_unknown", "ambiguous"]
     anchor_id: str | None = None
     label: str | None = None
     address: str | None = None
+    candidates: list[DestinationCandidate] = Field(default_factory=list)
 
 
 class RouteResult(Contract):
