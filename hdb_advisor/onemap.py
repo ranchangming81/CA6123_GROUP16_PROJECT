@@ -185,19 +185,24 @@ def destination_key(text: str) -> str:
 
 
 def set_anchor(db: Path, lat: float, lon: float, *, anchor_id: str, label: str, address: str | None = None,
-               aliases: tuple[str, ...] = (), cache_label: bool = True) -> None:
-    """Store a commute destination and the phrasings that refer to it."""
+               aliases: tuple[str, ...] = (), cache_label: bool = True, collision_id: str | None = None) -> str:
+    """Store an endpoint and return its key. A reused postcode must not move an unrelated endpoint."""
     point({"LATITUDE": lat, "LONGITUDE": lon})
     with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
         for statement in CACHE_SCHEMA:
             conn.execute(statement)
         previous = conn.execute("SELECT lat, lon FROM anchors WHERE anchor_id=?", (anchor_id,)).fetchone()
+        if collision_id and previous and previous != (lat, lon):
+            anchor_id = collision_id
+            previous = conn.execute("SELECT lat, lon FROM anchors WHERE anchor_id=?", (anchor_id,)).fetchone()
         if previous and previous != (lat, lon):
             conn.execute("DELETE FROM route_cache WHERE anchor_id=?", (anchor_id,))
         conn.execute("INSERT OR REPLACE INTO anchors VALUES (?, ?, ?, ?)", (anchor_id, label, lat, lon))
         for alias in (set(aliases) | ({label} if cache_label else set())):
             conn.execute("INSERT OR REPLACE INTO destination_cache VALUES (?, ?, ?)",
                          (destination_key(alias), anchor_id, address))
+    return anchor_id
 
 
 def _distinct_destination_rows(results):
@@ -234,21 +239,21 @@ def resolve_destination(db: Path, text: str, client: OneMap | None) -> Destinati
         places = list(_distinct_destination_rows(client.search(text, max_pages=1)))
         if not places:
             return result
-        if len(places) > 1:
+        candidates = [DestinationCandidate(label=place_label(row.get("SEARCHVAL") or text),
+                                           address=row.get("ADDRESS"), lat=lat, lon=lon,
+                                           postal=str(row.get("POSTAL") or "") or None)
+                      for row, lat, lon in places]
+        if len(candidates) > 1:
             # [DEST-3] Offer alternatives and return before writing a match to the cache.
-            candidates = [DestinationCandidate(label=place_label(row.get("SEARCHVAL") or text),
-                                               address=row.get("ADDRESS"), lat=lat, lon=lon,
-                                               postal=str(row.get("POSTAL") or "") or None)
-                          for row, lat, lon in places]
             return Destination(query=text, status="ambiguous", candidates=candidates)
 
-        place, lat, lon = places[0]
-        postal = str(place.get("POSTAL") or "")
-        suffix = postal if postal.isdigit() else hashlib.sha1((place.get("SEARCHVAL") or key).encode()).hexdigest()[:10].upper()
-        anchor_id = f"DEST_{suffix}"
-        label = place_label(place.get("SEARCHVAL") or text)
-        set_anchor(db, lat, lon, anchor_id=anchor_id, label=label, address=place.get("ADDRESS"), aliases=(text,))
-        return Destination(query=text, status="matched", anchor_id=anchor_id, label=label, address=place.get("ADDRESS"))
+        place = candidates[0]
+        physical_key = candidate_id(place)
+        preferred = f"DEST_{place.postal}" if (place.postal or "").isdigit() else physical_key
+        # Only the query was shown to have one result; its display name may be shared by other places.
+        anchor_id = set_anchor(db, place.lat, place.lon, anchor_id=preferred, label=place.label, address=place.address,
+                               aliases=(text,), cache_label=False, collision_id=physical_key)
+        return Destination(query=text, status="matched", anchor_id=anchor_id, label=place.label, address=place.address)
     except (OneMapError, sqlite3.Error, ValueError, TypeError, KeyError):
         return result
 
@@ -257,7 +262,7 @@ def candidate_id(candidate: DestinationCandidate) -> str:
     """A route key for a physical place, not for an ambiguous name or a shared postal code."""
     address = " ".join((candidate.address or "").casefold().split())
     identity = f"{address}|{candidate.lat!r}|{candidate.lon!r}"
-    return "PICK_" + hashlib.sha256(identity.encode()).hexdigest()[:24].upper()
+    return "POINT_" + hashlib.sha256(identity.encode()).hexdigest()[:24].upper()
 
 
 def select_destination(db: Path, pending: Destination, choice: str | None) -> Destination | None:

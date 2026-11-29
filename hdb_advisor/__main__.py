@@ -23,6 +23,9 @@ from .state import BuyerProfile
 def decision_for(gate: dict, *, auto: bool) -> dict:
     kind = gate["type"]
     if auto:
+        if kind == "choose_destination":
+            print("Search cancelled: the destination has multiple matches. Run interactively to select an address.",
+                  file=sys.stderr)
         return {"action": {"refresh_data": "skip", "clarify": "skip",
                            "confirm_plan": "approve", "choose_destination": "cancel", "approve_output": "reject"}[kind]}
     if kind == "choose_destination":
@@ -125,9 +128,6 @@ def main():
                 result = graph.invoke(prepare_turn(brief, save=args.save), config)
             while result.get("__interrupt__"):
                 gate = result["__interrupt__"][0].value
-                if args.auto and gate["type"] == "choose_destination":
-                    print("Search cancelled: the destination has multiple matches. Run interactively to select an address.",
-                          file=sys.stderr)
                 decision = decision_for(gate, auto=args.auto)
                 result = graph.invoke(Command(resume=decision), config)
         except (EOFError, KeyboardInterrupt):

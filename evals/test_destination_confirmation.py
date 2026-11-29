@@ -71,3 +71,19 @@ def test_missing_address_does_not_merge_distinct_coordinates(empty_db):
                                                                       {**B, "ADDRESS": None}))
     assert result.status == "ambiguous"
     assert [(c.lat, c.lon) for c in result.candidates] == [(1.30, 103.80), (1.32, 103.82)]
+
+
+def test_exact_address_lookup_does_not_claim_its_shared_display_name(empty_db):
+    # OneMap gives B a unique hit when searching by address; its name is shared with A.
+    unique = resolve_destination(empty_db, "2 SAMPLE ROAD", map_with(B))
+    assert unique.status == "matched"
+    assert resolve_destination(empty_db, "2 SAMPLE ROAD", None).anchor_id == unique.anchor_id
+    assert resolve_destination(empty_db, "Harbour Office", map_with(A, B)).status == "ambiguous"
+
+
+@pytest.mark.parametrize("postal", ["", "111111"])
+def test_two_unique_addresses_keep_distinct_endpoints_without_unique_postcodes(empty_db, postal):
+    first = resolve_destination(empty_db, A["ADDRESS"], map_with({**A, "POSTAL": postal}))
+    second = resolve_destination(empty_db, B["ADDRESS"], map_with({**B, "POSTAL": postal}))
+    assert first.anchor_id and second.anchor_id and first.anchor_id != second.anchor_id
+    assert resolve_destination(empty_db, A["ADDRESS"], None).anchor_id == first.anchor_id

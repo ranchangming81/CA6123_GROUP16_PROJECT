@@ -35,9 +35,10 @@ def journey(tmp_path):
     return graph, db, calls, client
 
 
-def awaiting_choice(journey, *, edit=False):
+def awaiting_choice(journey, *, edit=False, thread="test/destination-choice"):
     graph, _, calls, _ = journey
-    config = {"configurable": {"thread_id": "test/destination-choice"}}
+    prior_calls = len(calls)
+    config = {"configurable": {"thread_id": thread}}
     brief = "4-room under 600k" + ("" if edit else ", commute to Harbour Office within 45 min")
     state = graph.invoke(prepare_turn(brief), config)
     assert state["__interrupt__"][0].value["type"] == "confirm_plan"
@@ -45,7 +46,7 @@ def awaiting_choice(journey, *, edit=False):
     state = graph.invoke(Command(resume=decision), config)
     assert state.get("__interrupt__"), "An ambiguous destination must pause before research runs"
     gate = state["__interrupt__"][0].value
-    assert gate["type"] == "choose_destination" and not calls and not state["market"]
+    assert gate["type"] == "choose_destination" and len(calls) == prior_calls and not state["market"]
     assert [c["address"] for c in gate["candidates"]] == ["1 SAMPLE ROAD", "2 SAMPLE ROAD"]
     return config, gate
 
@@ -74,12 +75,21 @@ def test_no_valid_choice_means_no_research_or_cached_alias(journey, reply):
     assert not resolve_destination(db, "Harbour Office", None).anchor_id
 
 
-def test_cli_never_selects_first_automatically(monkeypatch):
+def test_two_buyers_can_choose_different_addresses_in_the_same_database(journey):
+    graph, _, calls, _ = journey
+    for thread, pick in [("buyer1/thread", 1), ("buyer2/thread", 0)]:
+        cfg, gate = awaiting_choice(journey, thread=thread)
+        graph.invoke(Command(resume={"action": "select", "id": gate["candidates"][pick]["id"]}), cfg)
+    assert calls == [(1.32, 103.82), (1.30, 103.80)]
+
+
+def test_cli_never_selects_first_automatically(monkeypatch, capsys):
     from hdb_advisor.__main__ import decision_for
     gate = {"type": "choose_destination", "query": "Harbour Office", "options": ["select", "cancel"],
             "candidates": [{"id": k, "label": "Office", "address": k, "lat": 1.3, "lon": 103.8}
                            for k in ["A", "B"]]}
     assert decision_for(gate, auto=True) == {"action": "cancel"}
+    assert "multiple" in capsys.readouterr().err
     answers = iter(["2"])
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
     assert decision_for(gate, auto=False) == {"action": "select", "id": "B"}
