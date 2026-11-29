@@ -1,7 +1,7 @@
 """Streamlit front end for the HDB Resale Research Advisor.
 
 It drives the same compiled LangGraph workflow as the CLI. Each node is streamed as it completes, and
-the four human-in-the-loop interrupts (refresh, clarify, confirm plan, approve output) are rendered
+the human-in-the-loop interrupts (refresh, clarify, confirm plan, choose destination, approve output) are rendered
 as forms that resume the graph with ``Command(resume=...)``.
 
 Run locally:   streamlit run streamlit_app.py
@@ -28,6 +28,7 @@ from langgraph.store.sqlite import SqliteStore
 from langgraph.types import Command
 
 from hdb_advisor.agents import TOWNS, GeminiAgents
+from hdb_advisor.destination_ui import destination_picker
 from hdb_advisor.graph import RECURSION_LIMIT, Settings, build_graph, prepare_turn
 from hdb_advisor.guards import inspect_input, redact
 from hdb_advisor.market import provenance
@@ -114,6 +115,7 @@ NODES = {
     "clarify": ("Human", "Clarification received"),
     "planner": ("Reason", "Planner agent chose the tools"),
     "confirm_plan": ("Human", "Plan decision recorded"),
+    "choose_destination": ("Human", "Commute destination decision recorded"),
     "market": ("Action", "Market tool queried registered transactions"),
     "routes": ("Action", "Commute tool estimated OneMap transit times"),
     "policy": ("Action", "Policy agent retrieved rules and assessed grants"),
@@ -529,6 +531,10 @@ def destination_note(values) -> str:
     found = values.get("destination") or {}
     if not found.get("query"):
         return ""
+    if found.get("status") == "ambiguous":
+        return (f"<div class='unknown'>OneMap returned {len(found['candidates'])} possible addresses for "
+                f"<b>{escape(found['query'])}</b>. Choose the exact address after confirming your filters; "
+                "no route has been calculated yet.</div>")
     if found.get("anchor_id"):
         where = f" · {escape(place_label(found['address']))}" if found.get("address") else ""
         return (f"<div class='muted' style='margin-top:.4rem'>Commute destination matched on OneMap: "
@@ -852,6 +858,13 @@ def search_filter_inputs(current) -> dict:
             "destination": destination.strip() or None}
 
 
+def destination_gate(gate):
+    decision = destination_picker(gate)
+    if decision is not None:
+        queue(Command(resume=decision))
+        st.rerun()
+
+
 def output_gate(gate):
     issues = "".join(f"<li>{escape(issue)}</li>" for issue in gate.get("issues", []))
     body = (f"The Critic did not accept the generated summary, so it is left out:<ul>{issues}</ul>"
@@ -880,7 +893,7 @@ def output_gate(gate):
 
 values = st.session_state.result
 if gate is not None:
-    {"refresh_data": refresh_gate, "clarify": clarify_gate, "confirm_plan": plan_gate,
+    {"refresh_data": refresh_gate, "clarify": clarify_gate, "confirm_plan": plan_gate, "choose_destination": destination_gate,
      "approve_output": output_gate}[gate["type"]](gate)
     if values:
         handling_panel(values, gate)

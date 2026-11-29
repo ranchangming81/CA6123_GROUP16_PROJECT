@@ -185,7 +185,7 @@ def destination_key(text: str) -> str:
 
 
 def set_anchor(db: Path, lat: float, lon: float, *, anchor_id: str, label: str, address: str | None = None,
-               aliases: tuple[str, ...] = ()) -> None:
+               aliases: tuple[str, ...] = (), cache_label: bool = True) -> None:
     """Store a commute destination and the phrasings that refer to it."""
     point({"LATITUDE": lat, "LONGITUDE": lon})
     with closing(sqlite3.connect(db)) as conn, conn:
@@ -195,7 +195,7 @@ def set_anchor(db: Path, lat: float, lon: float, *, anchor_id: str, label: str, 
         if previous and previous != (lat, lon):
             conn.execute("DELETE FROM route_cache WHERE anchor_id=?", (anchor_id,))
         conn.execute("INSERT OR REPLACE INTO anchors VALUES (?, ?, ?, ?)", (anchor_id, label, lat, lon))
-        for alias in {label, *aliases}:
+        for alias in (set(aliases) | ({label} if cache_label else set())):
             conn.execute("INSERT OR REPLACE INTO destination_cache VALUES (?, ?, ?)",
                          (destination_key(alias), anchor_id, address))
 
@@ -251,6 +251,26 @@ def resolve_destination(db: Path, text: str, client: OneMap | None) -> Destinati
         return Destination(query=text, status="matched", anchor_id=anchor_id, label=label, address=place.get("ADDRESS"))
     except (OneMapError, sqlite3.Error, ValueError, TypeError, KeyError):
         return result
+
+
+def candidate_id(candidate: DestinationCandidate) -> str:
+    """A route key for a physical place, not for an ambiguous name or a shared postal code."""
+    address = " ".join((candidate.address or "").casefold().split())
+    identity = f"{address}|{candidate.lat!r}|{candidate.lon!r}"
+    return "PICK_" + hashlib.sha256(identity.encode()).hexdigest()[:24].upper()
+
+
+def select_destination(db: Path, pending: Destination, choice: str | None) -> Destination | None:
+    """[DEST-4] Only select from the saved list; never assign the user's choice to a global name."""
+    if pending.status != "ambiguous":
+        return None
+    selected = next((c for c in pending.candidates if candidate_id(c) == choice), None)
+    if selected is None:
+        return None
+    anchor = candidate_id(selected)
+    set_anchor(db, selected.lat, selected.lon, anchor_id=anchor, label=selected.label, cache_label=False)
+    return Destination(query=pending.query, status="matched", anchor_id=anchor,
+                       label=selected.label, address=selected.address)
 
 
 def anchor_label(db: Path, anchor: str) -> str:

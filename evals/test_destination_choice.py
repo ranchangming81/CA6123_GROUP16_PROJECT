@@ -1,0 +1,152 @@
+"""Real graph + temporary SQLite, with only the external OneMap service replaced."""
+from types import SimpleNamespace
+
+import pytest
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+
+from hdb_advisor.graph import Settings, build_graph, prepare_turn
+from hdb_advisor.market import ingest_csv, singapore_today
+from hdb_advisor.onemap import resolve_destination
+
+
+@pytest.fixture
+def journey(tmp_path):
+    csv = tmp_path / "sales.csv"
+    csv.write_text("month,town,flat_type,block,street_name,storey_range,floor_area_sqm,flat_model,"
+                   "lease_commence_date,remaining_lease,resale_price\n"
+                   f"{singapore_today():%Y-%m},TAMPINES,4 ROOM,10,SAMPLE RD,04 TO 06,92,MODEL A,1990,63 years,500000\n")
+    db = tmp_path / "hdb.db"
+    ingest_csv(db, csv)
+    calls = []
+    def search(query, **_):
+        if query.startswith("10 SAMPLE"):
+            return [{"BLK_NO": "10", "ROAD_NAME": "SAMPLE ROAD", "ADDRESS": "10 SAMPLE ROAD",
+                     "POSTAL": "123456", "LATITUDE": "1.34", "LONGITUDE": "103.80"}]
+        # Both branches of the same organisation have the same display name.
+        return [{"SEARCHVAL": "HARBOUR OFFICE", "ADDRESS": addr, "POSTAL": "",
+                 "LATITUDE": lat, "LONGITUDE": lon}
+                for addr, lat, lon in [("1 SAMPLE ROAD", 1.30, 103.80), ("2 SAMPLE ROAD", 1.32, 103.82)]]
+    def transit(start, end, day):
+        calls.append(end)
+        return 37 * 60
+    client = SimpleNamespace(search=search, transit=transit)
+    graph = build_graph(Settings(db, onemap=client), InMemorySaver())
+    return graph, db, calls, client
+
+
+def awaiting_choice(journey, *, edit=False):
+    graph, _, calls, _ = journey
+    config = {"configurable": {"thread_id": "test/destination-choice"}}
+    brief = "4-room under 600k" + ("" if edit else ", commute to Harbour Office within 45 min")
+    state = graph.invoke(prepare_turn(brief), config)
+    assert state["__interrupt__"][0].value["type"] == "confirm_plan"
+    decision = {"action": "edit", "changes": {"destination": "Harbour Office"}} if edit else {"action": "approve"}
+    state = graph.invoke(Command(resume=decision), config)
+    assert state.get("__interrupt__"), "An ambiguous destination must pause before research runs"
+    gate = state["__interrupt__"][0].value
+    assert gate["type"] == "choose_destination" and not calls and not state["market"]
+    assert [c["address"] for c in gate["candidates"]] == ["1 SAMPLE ROAD", "2 SAMPLE ROAD"]
+    return config, gate
+
+
+@pytest.mark.parametrize("edit", [False, True], ids=["original-brief", "edited-at-plan"])
+def test_second_address_reaches_route_tool_and_report(journey, edit):
+    graph, db, calls, client = journey
+    cfg, gate = awaiting_choice(journey, edit=edit)
+    key = gate["candidates"][1]["id"]
+    # The client submits only the choice. The graph resolves it against its saved candidate list.
+    done = graph.invoke(Command(resume={"action": "select", "id": key}), cfg)
+    assert calls == [(1.32, 103.82)]
+    assert done["profile"]["anchor_id"] == done["routes"][0]["anchor_id"]
+    assert done["routes"][0]["duration_min"] == 37
+    assert "2 sample road" in done["canonical_report"].lower()
+    assert not resolve_destination(db, "Harbour Office", None).anchor_id
+    assert resolve_destination(db, "Harbour Office", client).status == "ambiguous"
+
+
+@pytest.mark.parametrize("reply", [{"action": "cancel"}, {"action": "select", "id": "not-in-this-list"}])
+def test_no_valid_choice_means_no_research_or_cached_alias(journey, reply):
+    graph, db, calls, _ = journey
+    cfg, _ = awaiting_choice(journey)
+    done = graph.invoke(Command(resume=reply), cfg)
+    assert done["cancelled"] and not calls and not done["canonical_report"]
+    assert not resolve_destination(db, "Harbour Office", None).anchor_id
+
+
+def test_cli_never_selects_first_automatically(monkeypatch):
+    from hdb_advisor.__main__ import decision_for
+    gate = {"type": "choose_destination", "query": "Harbour Office", "options": ["select", "cancel"],
+            "candidates": [{"id": k, "label": "Office", "address": k, "lat": 1.3, "lon": 103.8}
+                           for k in ["A", "B"]]}
+    assert decision_for(gate, auto=True) == {"action": "cancel"}
+    answers = iter(["2"])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    assert decision_for(gate, auto=False) == {"action": "select", "id": "B"}
+
+
+def test_report_does_not_describe_multiple_matches_as_no_matches():
+    from hdb_advisor.report import render_report
+    report = render_report({"destination": {"query": "Harbour Office", "status": "ambiguous"}})
+    assert "multiple" in report.lower() and "not found" not in report.lower()
+
+
+def test_streamlit_requires_a_choice_then_uses_b(journey, monkeypatch):
+    from dataclasses import replace
+    from pathlib import Path
+    st = pytest.importorskip("streamlit")
+    from streamlit.testing.v1 import AppTest
+    from hdb_advisor import graph as graph_module, policy
+
+    _, db, calls, client = journey
+    monkeypatch.setenv("HDB_DATA_DIR", str(db.parent))
+    monkeypatch.setenv("GOOGLE_API_KEY", "")
+    monkeypatch.setenv("PHOENIX_TRACING", "false")
+    monkeypatch.setattr(policy, "index_rules", lambda *args, **kwargs: None)
+    monkeypatch.setattr(graph_module, "build_graph", lambda settings, *args:
+                        build_graph(replace(settings, onemap=client, log=None), *args))
+    st.cache_resource.clear()
+    try:
+        app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "streamlit_app.py"), default_timeout=20)
+        app.run()
+        assert not app.exception
+        app.text_area(key="brief").set_value("4-room under 600k, commute to Harbour Office within 45 min")
+        def click(label):
+            next(b for b in app.button if b.label == label).click().run()
+            assert not app.exception
+        click("Run research")
+        click("Run with these filters")
+        boxes = [b for b in app.selectbox if b.label == "Which address do you mean?"]
+        assert boxes and boxes[0].value is None and not calls
+        assert "2 SAMPLE ROAD" in boxes[0].options[1]
+        assert next(b for b in app.button if b.label == "Use this destination").disabled
+        choice = app.session_state["gate"]["candidates"][1]["id"]
+        boxes[0].select(choice).run()
+        click("Use this destination")
+        assert calls == [(1.32, 103.82)]
+        assert "2 sample road" in app.session_state["result"]["canonical_report"].lower()
+    finally:
+        st.cache_resource.clear()
+
+
+def test_offline_walkthrough_shows_selected_address_and_minutes():
+    from pathlib import Path
+    pytest.importorskip("streamlit")
+    from streamlit.testing.v1 import AppTest
+    demo = Path(__file__).resolve().parents[1] / "scripts" / "demo_destination.py"
+    assert demo.is_file(), "The offline hands-on demo should be runnable without any API keys"
+    app = AppTest.from_file(str(demo)).run()
+    assert not app.exception
+    box = app.selectbox[0]
+    assert box.value is None
+    second = app.session_state["pending_gate"]["candidates"][1]["id"]
+    box.select(second).run()
+    next(b for b in app.button if b.label == "Use this destination").click().run()
+    assert not app.exception
+    assert "2 SAMPLE ROAD" in app.success[0].value
+    assert "37" in app.success[0].value
+    next(b for b in app.button if b.label == "Try the other address").click().run()
+    assert app.selectbox[0].value is None
+    app.selectbox[0].select(app.session_state["pending_gate"]["candidates"][0]["id"]).run()
+    next(b for b in app.button if b.label == "Use this destination").click().run()
+    assert "1 SAMPLE ROAD" in app.success[0].value and "14" in app.success[0].value

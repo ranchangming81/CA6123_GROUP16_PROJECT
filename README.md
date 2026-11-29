@@ -33,8 +33,19 @@ docker compose down
 2. Describe the search in your own words, then select **Run research**. One brief can combine a budget, a commute limit, grant questions and a loan estimate. The **Try an example** chips only fill the box, so you can edit them first.
 3. Read **How the assistant is handling your request**. It shows the interpreted request (with the facts still needed for grants), the research plan as step cards, the six agents and whether each has run, and a Perceive → Reason → Human → Action → Report → Learn timeline.
 4. Answer the human-in-the-loop gates as they appear. At the plan gate, **Run with these filters** runs exactly the values on screen. Clarification asks only for the facts still missing and shows what was already understood.
+   When OneMap returns multiple distinct places, choose an address before research starts. Nothing is preselected. Cancelling produces no route, and choosing an address does not make it another buyer's default.
 5. Read the **Answer** first (for a commute brief, which sampled routes met your limit), then use **Refine this search** to ask a follow-up such as "What about Woodlands instead?". Your approved filters and household details carry forward, and the plan gate states what changed and what was kept. The Grants tab has **Add household details** to re-run the screening, and a search with no matches offers to raise the budget or widen the date range.
 6. Read the result tabs: **Report** (cited Markdown, downloadable), **Market** (price bands in shortlist order, price against commute), **Grants and loan** (the agents' screening plus a calculator that shows the grant results, every step of the loan working and how the price is funded) and **Agent trace** (intent, plan, model calls, tokens, guard events, evidence).
+
+### Offline commute walkthrough
+
+From the repository root, with the project and UI dependencies installed:
+
+```bash
+python -m streamlit run scripts/demo_destination.py
+```
+
+The demo uses the real workflow and address picker, an isolated temporary database, and two synthetic OneMap responses. Select **2 SAMPLE ROAD** to see a simulated **37 min** journey. Restart and choose **1 SAMPLE ROAD** for **14 min**, or cancel without running any route. No account, API key, transaction download or network service is needed. These values are demonstration data, not real transit estimates.
 
 ## Run locally without Docker
 
