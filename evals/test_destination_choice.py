@@ -83,6 +83,44 @@ def test_two_buyers_can_choose_different_addresses_in_the_same_database(journey)
     assert calls == [(1.32, 103.82), (1.30, 103.80)]
 
 
+def test_follow_up_keeps_the_confirmed_address_until_destination_changes(journey):
+    graph, db, _, client = journey
+    cfg, gate = awaiting_choice(journey)
+    choice = gate["candidates"][1]["id"]
+    original = graph.invoke(Command(resume={"action": "select", "id": choice}), cfg)
+    searches = []
+    search = client.search
+    def track(query, **kwargs):
+        searches.append(query)
+        return search(query, **kwargs)
+    client.search = track
+    follow = graph.invoke(prepare_turn("What about Woodlands instead?", refine=True), cfg)
+    assert follow["__interrupt__"][0].value["type"] == "confirm_plan"
+    done = graph.invoke(Command(resume={"action": "approve"}), cfg)
+    assert not done.get("__interrupt__"), "Changing towns must not ask for the same destination twice"
+    assert done["destination"] == original["destination"]
+    assert done["profile"]["anchor_id"] == choice and "route" in done["plan"]
+    assert not any("harbour office" in q.lower() for q in searches)
+    assert resolve_destination(db, "Harbour Office", None).anchor_id is None
+
+    graph.invoke(prepare_turn("Change the commute.", refine=True), cfg)
+    changed = graph.invoke(Command(resume={"action": "edit", "changes": {"destination": "Other Office"}}), cfg)
+    assert changed["__interrupt__"][0].value["type"] == "choose_destination"
+    assert changed["destination"]["query"] == "Other Office" and not changed["profile"]["anchor_id"]
+
+
+def test_clearing_the_commute_discards_the_previous_choice(journey):
+    graph, _, _, _ = journey
+    cfg, gate = awaiting_choice(journey)
+    graph.invoke(Command(resume={"action": "select", "id": gate["candidates"][1]["id"]}), cfg)
+    graph.invoke(prepare_turn("Update my filters.", refine=True, updates={"destination": None}), cfg)
+    cleared = graph.invoke(Command(resume={"action": "approve"}), cfg)
+    assert not cleared["profile"]["anchor_id"] and "route" not in cleared["plan"]
+    graph.invoke(prepare_turn("Add the commute again.", refine=True, updates={"destination": "Harbour Office"}), cfg)
+    again = graph.invoke(Command(resume={"action": "approve"}), cfg)
+    assert again["__interrupt__"][0].value["type"] == "choose_destination"
+
+
 def test_cli_never_selects_first_automatically(monkeypatch, capsys):
     from hdb_advisor.__main__ import decision_for
     gate = {"type": "choose_destination", "query": "Harbour Office", "options": ["select", "cancel"],
@@ -125,7 +163,13 @@ def test_streamlit_requires_a_choice_then_uses_b(journey, monkeypatch):
             next(b for b in app.button if b.label == label).click().run()
             assert not app.exception
         click("Run research")
+        assert any(field.label == "Commute to" and field.value == "Harbour Office" for field in app.text_input)
+        notes = [m.value for m in app.markdown if "2 possible addresses" in m.value]
+        assert len(notes) == 1 and "Harbour Office" in notes[0] and "after confirming" in notes[0]
+        assert any("Waiting for your address" in m.value for m in app.markdown)
         click("Run with these filters")
+        assert not any("after confirming" in m.value for m in app.markdown)
+        assert any("Waiting for your address" in m.value for m in app.markdown)
         boxes = [b for b in app.selectbox if b.label == "Which address do you mean?"]
         assert boxes and boxes[0].value is None and not calls
         assert "2 SAMPLE ROAD" in boxes[0].options[1]

@@ -12,7 +12,7 @@ Keep the [architecture document](AGENT_ARCHITECTURE.md) open as your map while y
 2. Run the **All-in-one** example. Approve the plan, then click through every tab, including **Agent trace**.
 3. Read [AGENT_ARCHITECTURE.md](AGENT_ARCHITECTURE.md), especially the workflow diagram (section 2) and the node table (section 3).
 
-**Check yourself:** can you name the four points where the app stops and waits for the buyer?
+**Check yourself:** can you name the five points where the app can stop and wait for the buyer?
 
 ---
 

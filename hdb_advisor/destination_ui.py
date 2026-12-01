@@ -3,9 +3,10 @@ import streamlit as st
 
 
 def destination_picker(gate):
-    # [DEST-6] No default. The browser returns an identifier, not trusted coordinates.
+    # No default. The browser returns an identifier, not trusted coordinates.
     st.subheader("Choose your commute destination")
-    st.text(f"OneMap found several places for “{gate['query']}”. Select the address you want to reach.")
+    st.caption("Select the address you want to reach. No route is calculated until you confirm.")
+    st.text(gate["query"])
     choices = {c["id"]: c for c in gate["candidates"]}
 
     def display(key):

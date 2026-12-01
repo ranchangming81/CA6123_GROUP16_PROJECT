@@ -1,0 +1,33 @@
+{
+  "source": "https://github.com/99co/onemap/blob/6179f0e90687db7de7c2f207812f77388a01256a/README.md#L13-L18",
+  "attribution": "OneMap, Singapore Land Authority; historical example published by 99 Pte Ltd (2014).",
+  "recorded_query": "city hall",
+  "provenance": "Five selected records from the historical OneMapResult printed by 99co for this search. This is not a capture of today's API. SEARCHVAL, X and Y come from the published searchval, x and y (field names uppercased; whitespace normalized). LATITUDE and LONGITUDE were computed from those X/Y values using pyproj 3.7.2, Transformer.from_crs(3414, 4326, always_xy=True). No postcodes or addresses have been inferred.",
+  "records": [
+    {
+      "SEARCHVAL": "CITY HALL",
+      "X": "30051.7694", "Y": "30360.5886",
+      "LATITUDE": "1.2908448222192608", "LONGITUDE": "103.85175458442156"
+    },
+    {
+      "SEARCHVAL": "CITY HALL MRT STATION",
+      "X": "30139.4704", "Y": "30597.7817",
+      "LATITUDE": "1.2929899072788533", "LONGITUDE": "103.85254263062309"
+    },
+    {
+      "SEARCHVAL": "CITY HALL MRT STATION EXIT A",
+      "X": "30182.8492", "Y": "30611.1767",
+      "LATITUDE": "1.2931110439457396", "LONGITUDE": "103.85293240850194"
+    },
+    {
+      "SEARCHVAL": "CITY HALL MRT STATION EXIT B",
+      "X": "30073.6413", "Y": "30610.8982",
+      "LATITUDE": "1.2931085327229725", "LONGITUDE": "103.85195112905114"
+    },
+    {
+      "SEARCHVAL": "CITY HALL/ESPLANADE MRT STATION EXIT B",
+      "X": "30385.8054", "Y": "30457.5147",
+      "LATITUDE": "1.2917213640886827", "LONGITUDE": "103.85475604462565"
+    }
+  ]
+}

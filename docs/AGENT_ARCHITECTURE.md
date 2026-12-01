@@ -126,7 +126,7 @@ All agents use Gemini (`gemini-3.5-flash-lite` by default) through structured ou
 | Tool | Source | Behaviour on failure |
 | --- | --- | --- |
 | `search_market` | `data/hdb.db` (`resale_tx`), read-only connection, parameterised SQL | Error message in the result; never raises into the graph |
-| `resolve_destination` | Destination cache, then distinct valid places on OneMap page one. Only a unique match is cached by name | `ambiguous` pauses a market search; `not_found` or `offline_unknown` produces no commute estimate |
+| `resolve_destination` | Check cached aliases, then distinguish physical places on the first OneMap search page. A station and its own nearby exits are not competing destinations for a station query; proximity alone does not merge unrelated buildings. | `ambiguous` pauses a market search; `not_found` or `offline_unknown` produces no commute estimate |
 | `route_to_anchor` | Route cache, then OneMap transit routing; straight-line proxy labelled "not a travel time" | `no_route` / `geocode_failed`; an ambiguous geocode is never guessed |
 | `retrieve_rules` | Chroma index of 12 dated sections from 6 HDB and CPF pages (local embeddings) | Empty result leads to "need more information" |
 | `evaluate_grants` | `config/rules_2026-11-23.yaml` (each value cites its source URL) | Missing facts listed by name; unclear cases referred to HDB |
@@ -165,6 +165,8 @@ All agents use Gemini (`gemini-3.5-flash-lite` by default) through structured ou
 | `approve_output` | The Critic still has issues after one rewrite, or the buyer asked to save | Approve the exact report, edit the summary and preview again, or reject |
 
 Interrupts use `langgraph.types.interrupt` and resume with `Command(resume=…)`. Each resume goes to the checkpoint that raised it, so switching profile never resumes another conversation's decision. In the UI, the calculator's **Use these details in the research** counts as approval for a household or loan-only change; a change to search filters still stops at `confirm_plan`.
+
+After a completed search, the thread checkpoint retains the resolved destination alongside the approved profile. A follow-up with the same destination reuses that endpoint without searching OneMap again. Editing the destination triggers a new lookup; clearing the commute removes the saved endpoint on completion. The selected point can be used for route caching, but an ambiguous name is never written as a shared alias for the chosen address.
 
 ---
 

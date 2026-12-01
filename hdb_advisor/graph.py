@@ -165,10 +165,14 @@ def build_graph(settings: Settings, checkpointer, store=None):
         return {"memories": [{"text": m["text"], "at": m["at"]} for m in found],
                 "guard_events": list(dict.fromkeys(events))}
 
-    def with_destination(profile: BuyerProfile) -> tuple[BuyerProfile, dict]:
-        """Resolve the buyer's commute destination with OneMap (or the cache). Only this sets anchor_id."""
+    def with_destination(profile: BuyerProfile, previous: dict | None) -> tuple[BuyerProfile, dict]:
+        """Reuse the same thread's confirmed endpoint; resolve new text independently."""
         if not profile.destination:
             return profile.model_copy(update={"anchor_id": None}), {}
+        if previous and previous.get("anchor_id") and (
+            previous["query"].casefold().split() == profile.destination.casefold().split()
+        ):
+            return profile.model_copy(update={"anchor_id": previous["anchor_id"]}), previous
         found = resolve_destination(settings.db, profile.destination, settings.onemap)
         return profile.model_copy(update={"anchor_id": found.anchor_id}), found.model_dump()
 
@@ -214,7 +218,7 @@ def build_graph(settings: Settings, checkpointer, store=None):
         merged = known | carried | fields | cleared | updates
         # An explicit None from a form clears a filter, for example removing the town.
         merged = {k: v for k, v in merged.items() if v is not None and k != "anchor_id"}
-        profile, destination = with_destination(BuyerProfile.model_validate(merged))
+        profile, destination = with_destination(BuyerProfile.model_validate(merged), state.get("last_destination"))
         refinement = {}
         if carried:
             new = profile.model_dump()
@@ -349,7 +353,7 @@ def build_graph(settings: Settings, checkpointer, store=None):
             })
         destination = state.get("destination") or {}
         if action == "edit" and "destination" in changes:
-            p, destination = with_destination(p)
+            p, destination = with_destination(p, state.get("last_destination"))
         plan = [step for step in state["plan"] if step != "route" or p.anchor_id]
         if p.anchor_id and "market" in plan and "route" not in plan:
             plan.insert(plan.index("market") + 1, "route")
@@ -363,7 +367,7 @@ def build_graph(settings: Settings, checkpointer, store=None):
         return ["market", "policy", "affordability"]
 
     def choose_destination(state, config):
-        # [DEST-5] Pause after plan edits but before the research tools. On resume, use the saved list.
+        # Pause after plan edits but before the research tools. On resume, use the saved list.
         pending = Destination.model_validate(state["destination"])
         choices = [c.model_dump() | {"id": candidate_id(c)} for c in pending.candidates]
         decision = interrupt({"type": "choose_destination", "query": pending.query, "candidates": choices,
@@ -542,7 +546,9 @@ def build_graph(settings: Settings, checkpointer, store=None):
             return {"canonical_report": "", "narrative": {}, "market": {}, "routes": [], "grants": [],
                     "affordability": None}
         # The approved profile becomes the base for a follow-up refinement in this conversation.
-        remembered = ({"last_profile": state["profile"], "last_plan": state["plan"]}
+        destination = state.get("destination") or {}
+        remembered = ({"last_profile": state["profile"], "last_plan": state["plan"],
+                       "last_destination": destination if destination.get("anchor_id") else {}}
                       if state["intent"] != "out_of_scope" else {})
         if state["intent"] != "out_of_scope" and "direct_instruction" not in state["guard_events"]:
             # Short-term memory: a compact record of this turn, kept in the conversation's state.

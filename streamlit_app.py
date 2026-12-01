@@ -625,8 +625,8 @@ def destination_note(values) -> str:
         return ""
     if found.get("status") == "ambiguous":
         return (f"<div class='unknown'>OneMap returned {len(found['candidates'])} possible addresses for "
-                f"<b>{escape(found['query'])}</b>. Choose the exact address after confirming your filters; "
-                "no route has been calculated yet.</div>")
+                f"<b>{escape(found['query'])}</b>. Choose an address after confirming these filters. "
+                "No route has been calculated.</div>")
     if found.get("anchor_id"):
         where = escape(place_label(found["address"])) if found.get("address") else ""
         return f"<div class='matched' title='Matched on OneMap: {where}'>✓ {escape(found['label'])}</div>"
@@ -650,9 +650,13 @@ def plan_pipeline(values, gate) -> str:
     plan = values.get("plan") or []
     used = set(values.get("tool_steps") or [])
     finished = gate is None and bool(values.get("canonical_report"))
+    waiting_for_address = (gate is not None and gate["type"] in {"confirm_plan", "choose_destination"}
+                           and "market" in plan and (values.get("destination") or {}).get("status") == "ambiguous")
     items, number = [], 0
     for key, (title, detail) in PLAN_STEPS.items():
-        if key not in plan:
+        if key == "route" and waiting_for_address:
+            state, tag = "", "Waiting for your address"
+        elif key not in plan:
             state, tag = "off", "Not needed"
         elif values.get("cancelled"):
             state, tag = "off", "Cancelled"
@@ -721,7 +725,9 @@ def workflow_details(values, gate):
 
 def handling_panel(values, gate, *, title="How the assistant is handling your request"):
     with st.container(border=True):
-        st.markdown(f"<div style='font-weight:700'>{escape(title)}</div>" + handling_summary(values, gate),
+        show_destination = not gate or gate["type"] != "choose_destination"
+        st.markdown(f"<div style='font-weight:700'>{escape(title)}</div>"
+                    + handling_summary(values, gate, destination=show_destination),
                     unsafe_allow_html=True)
     workflow_details(values, gate)
 
@@ -977,7 +983,8 @@ def search_filter_inputs(current) -> dict:
 
 
 def destination_gate(gate):
-    decision = destination_picker(gate)
+    with st.container(border=True):
+        decision = destination_picker(gate)
     if decision is not None:
         queue(Command(resume=decision))
         st.rerun()

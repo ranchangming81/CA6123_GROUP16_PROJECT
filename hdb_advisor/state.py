@@ -113,7 +113,7 @@ class Address(Contract):
     matched_address: str | None = None
 
 
-# [DEST-1] A candidate is one possible place, not a selected route endpoint.
+# A candidate is one possible place, not a selected route endpoint.
 class DestinationCandidate(Contract):
     label: str
     address: str | None = None
@@ -124,7 +124,7 @@ class DestinationCandidate(Contract):
 
 class Destination(Contract):
     query: str
-    # [DEST-1] ambiguous is a fifth search outcome; candidates holds the places to choose from.
+    # An ambiguous result has candidates but no selected endpoint.
     status: Literal["matched", "cached", "not_found", "offline_unknown", "ambiguous"]
     anchor_id: str | None = None
     label: str | None = None
@@ -216,6 +216,7 @@ class AdvisorState(TypedDict, total=False):
     refinement: dict
     last_profile: dict
     last_plan: list[str]
+    last_destination: dict  # Resolved endpoint of the last completed search in this thread only.
     destination: dict
     approved_report: str
     reapprove: bool
