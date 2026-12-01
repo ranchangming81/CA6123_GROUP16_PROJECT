@@ -133,6 +133,31 @@ def test_cli_never_selects_first_automatically(monkeypatch, capsys):
     assert decision_for(gate, auto=False) == {"action": "select", "id": "B"}
 
 
+def test_cli_continues_the_selected_destination_on_the_same_thread(journey, tmp_path, monkeypatch):
+    import sys
+    from dataclasses import replace
+    from langgraph.checkpoint.sqlite import SqliteSaver
+    from hdb_advisor import __main__ as cli
+
+    _, db, _, client = journey
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "index_rules", lambda _: None)
+    monkeypatch.setattr(cli, "build_graph", lambda settings, *rest:
+                        build_graph(replace(settings, onemap=client, log=None), *rest))
+    args = ["advisor", "--offline", "--db", str(db), "--session-dir", str(tmp_path), "--thread", "same"]
+    answers = iter(["approve", "n", "2"])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    monkeypatch.setattr(sys, "argv", [*args, "4-room under 600k, commute to Harbour Office within 45 min"])
+    assert cli.main() == 0
+    monkeypatch.setattr(sys, "argv", [*args, "--auto", "What about Woodlands instead?"])
+    assert cli.main() == 0
+    with SqliteSaver.from_conn_string(str(tmp_path / "ckpt.db")) as saver:
+        graph = build_graph(Settings(db), saver)
+        state = graph.get_state({"configurable": {"thread_id": "local/same"}}).values
+    assert state["profile"]["towns"] == ["WOODLANDS"]
+    assert state["destination"].get("address") == "2 SAMPLE ROAD" and "route" in state["plan"]
+
+
 def test_report_does_not_describe_multiple_matches_as_no_matches():
     from hdb_advisor.report import render_report
     report = render_report({"destination": {"query": "Harbour Office", "status": "ambiguous"}})

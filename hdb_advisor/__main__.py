@@ -125,7 +125,8 @@ def main():
                 brief = args.brief if args.brief is not None else input("Research brief: ")
                 if not brief.strip():
                     parser.error("Enter a research brief")
-                result = graph.invoke(prepare_turn(brief, save=args.save), config)
+                continuing = bool(args.thread and snapshot.values.get("last_profile"))
+                result = graph.invoke(prepare_turn(brief, save=args.save, refine=continuing), config)
             while result.get("__interrupt__"):
                 gate = result["__interrupt__"][0].value
                 decision = decision_for(gate, auto=args.auto)
